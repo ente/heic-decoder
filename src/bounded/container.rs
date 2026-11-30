@@ -599,7 +599,6 @@ impl<'a> Index<'a> {
             })
     }
 
-    #[cfg(feature = "incremental-experiment")]
     pub(super) fn read_range(
         &self,
         item: usize,

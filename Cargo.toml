@@ -70,3 +70,8 @@ name = "incremental-memory"
 path = "tests/incremental-memory.rs"
 harness = false
 required-features = ["incremental-experiment"]
+
+[[test]]
+name = "tiny-memory"
+path = "tests/tiny-memory.rs"
+harness = false

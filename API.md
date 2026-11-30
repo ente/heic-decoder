@@ -6,7 +6,7 @@ This document is the practical API reference for integrating `heic_decoder` in a
 
 - Decode HEIF/HEIC/AVIF to RGBA (`u8` or `u16` storage).
 - Decode HEVC-coded HEIC/HEIF straight to RGB8 when alpha is not needed.
-- Decode HEVC-coded HEIC within a memory budget to a size-capped, display-oriented sRGB RGB8 image (`decode_bounded`).
+- Decode HEVC-coded HEIC within a memory budget to a size-capped, display-oriented sRGB RGB8 image (`decode_bounded`), or with the smallest working memory at a lower speed (`decode_bounded_tiny`).
 - Decode from bytes, `Read`, `BufRead`, and file paths.
 - Optional `image` crate integration through hook registration.
 - Keep default decode output aligned with primary item transforms (`clap`/`irot`/`imir`) and expose explicit EXIF orientation helpers.
@@ -524,6 +524,25 @@ once, so a large non-grid image needs a larger budget than a grid of the same
 size. Grid tile payloads are limited to 16 MiB; a single image's payload is
 bounded by the budget and the 512 MiB input limit. Admission is conservative,
 and allocator overhead and process RSS are not included.
+
+## Small-memory bounded decoding
+
+`decode_bounded_tiny(BoundedInput, BoundedDecodeOptions)` takes the same
+options as `decode_bounded` and returns the same `BoundedRgbImage`, with
+identical pixels, for devices where memory matters more than speed. It decodes
+one coded item at a time on the calling thread, a CTU row at a time, and
+converts and reduces each row into the output straight away, so no tile or
+image is held at full resolution. Besides the output, its working memory is a
+few CTU rows of coded width, one row and one column of reduction sums, and for
+WPP items a copy of the item's payload, an unescaped copy of its slice and four
+bytes for each emulation prevention byte; other items are read from the input
+as they are decoded. Preflight reads only each item's headers, and admission
+reserves the output and the largest item workspace before any pixels are
+decoded, so inputs that do not fit return `MemoryBudgetExceeded`. It accepts
+the same inputs as `decode_bounded`, including large single images whose
+full-resolution reconstruction would not fit, except that grids of several
+coded items that need the 4:4:4 chroma conversion return `Unsupported`.
+`decoder-tracing` disables it.
 
 ## Row decoding
 

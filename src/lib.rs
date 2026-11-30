@@ -58,6 +58,7 @@ mod uncompressed_layout_tests;
 mod yuv_transforms;
 #[cfg(feature = "incremental-experiment")]
 pub use bounded::incremental::decode as decode_incremental_experiment;
+pub use bounded::incremental::decode_tiny as decode_bounded_tiny;
 #[path = "heic-decoder/mod.rs"]
 mod heic_decoder;
 pub use bounded::{

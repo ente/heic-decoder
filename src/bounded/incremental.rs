@@ -1,7 +1,9 @@
 use std::io::{BufReader, Read};
 
+use crate::heic_decoder::HevcError;
 use crate::heic_decoder::hevc::DecodedFrame;
 use crate::heic_decoder::hevc::bounded::{Geometry, Prepared};
+use crate::heic_decoder::hevc::incremental::Statistics;
 
 use super::chroma::{Samples, Yuv444};
 use super::container::{Index, Reader, Source};
@@ -62,7 +64,7 @@ fn slice(index: &Index<'_>, source: &mut Source<'_>, item: usize, config: &[u8])
             35 | 38..=40 => {}
             _ => {
                 return Err(Error::Unsupported(
-                    "experiment requires configuration parameter sets and one IDR",
+                    "row decoding requires configuration parameter sets and one IDR",
                 ));
             }
         }
@@ -132,7 +134,46 @@ impl<R: Read> Read for Rbsp<R> {
     }
 }
 
-fn plan<'a>(index: &Index<'a>, source: &mut Source<'_>, budget: &Budget) -> Result<Grid<'a>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strategy {
+    Experiment,
+    Tiny,
+}
+
+impl Strategy {
+    fn header_bytes(self) -> usize {
+        match self {
+            Self::Experiment => 2 * 1024 * 1024,
+            Self::Tiny => 512 * 1024,
+        }
+    }
+
+    fn workspace(self, prepared: &Prepared<'_>, item_len: usize) -> Result<usize> {
+        Ok(match self {
+            Self::Experiment => prepared.incremental_workspace()?,
+            Self::Tiny if prepared.uses_wavefront() => prepared
+                .row_workspace()?
+                .saturating_add(item_len.saturating_mul(4)),
+            Self::Tiny => prepared.row_workspace()?,
+        })
+    }
+
+    fn reads_whole_item(self, prepared: &Prepared<'_>) -> bool {
+        self == Self::Tiny && prepared.uses_wavefront()
+    }
+
+    fn pipelines(self, geometry: Geometry) -> bool {
+        self == Self::Experiment
+            && u64::from(geometry.width) * u64::from(geometry.height) >= 1024 * 1024
+    }
+}
+
+fn plan<'a>(
+    index: &Index<'a>,
+    source: &mut Source<'_>,
+    budget: &Budget,
+    strategy: Strategy,
+) -> Result<Grid<'a>> {
     let primary = index.primary;
     let properties = Properties::read(index, primary, false)?;
     let (width, height) = properties
@@ -173,7 +214,7 @@ fn plan<'a>(index: &Index<'a>, source: &mut Source<'_>, budget: &Budget) -> Resu
         || u64::from(width) * u64::from(height) > 256_000_000
         || rows * columns > 4096
     {
-        return Err(Error::LimitExceeded("experiment image dimensions"));
+        return Err(Error::LimitExceeded("row decoding image dimensions"));
     }
     let tile_count = (rows * columns) as usize;
     let reference = if is_grid {
@@ -206,7 +247,11 @@ fn plan<'a>(index: &Index<'a>, source: &mut Source<'_>, budget: &Budget) -> Resu
         }
         let props = Properties::read(index, item, is_grid)?;
         let config = props.config.ok_or(Error::Malformed("missing hvcC"))?;
-        let _headers = budget.reserve(2 * 1024 * 1024, "header parsing")?;
+        let item_len = index.items[item]
+            .location
+            .ok_or(Error::Malformed("coded item location"))?
+            .length;
+        let _headers = budget.reserve(strategy.header_bytes(), "header parsing")?;
         let slice = slice(index, source, item, config)?;
         let prepared = prepared(config, &slice)?;
         let geometry = prepared.geometry;
@@ -219,9 +264,9 @@ fn plan<'a>(index: &Index<'a>, source: &mut Source<'_>, budget: &Budget) -> Resu
         .flatten()
         .any(|depth| depth != 8)
         {
-            return Err(Error::Unsupported("experiment requires 8-bit HEVC"));
+            return Err(Error::Unsupported("row decoding requires 8-bit HEVC"));
         }
-        let workspace_bytes = prepared.incremental_workspace()?;
+        let workspace_bytes = strategy.workspace(&prepared, item_len)?;
         if props.dimensions != Some((geometry.width, geometry.height)) {
             return Err(Error::Malformed("ispe differs from SPS"));
         }
@@ -258,12 +303,28 @@ fn plan<'a>(index: &Index<'a>, source: &mut Source<'_>, budget: &Budget) -> Resu
     })
 }
 
+#[cfg(feature = "incremental-experiment")]
 pub fn decode(
     input: BoundedInput<'_>,
     options: BoundedDecodeOptions,
 ) -> Result<(BoundedRgbImage, [u64; 3])> {
+    decode_rows(input, options, Strategy::Experiment)
+}
+
+pub fn decode_tiny(
+    input: BoundedInput<'_>,
+    options: BoundedDecodeOptions,
+) -> Result<BoundedRgbImage> {
+    Ok(decode_rows(input, options, Strategy::Tiny)?.0)
+}
+
+fn decode_rows(
+    input: BoundedInput<'_>,
+    options: BoundedDecodeOptions,
+    strategy: Strategy,
+) -> Result<(BoundedRgbImage, [u64; 3])> {
     if options.max_side == 0 || options.max_side > 6000 || options.max_memory_bytes < 65536 {
-        return Err(Error::InvalidOptions("experiment dimensions or budget"));
+        return Err(Error::InvalidOptions("row decoding dimensions or budget"));
     }
     if cfg!(feature = "decoder-tracing") {
         return Err(Error::Unsupported("decoder tracing"));
@@ -273,7 +334,7 @@ pub fn decode(
     let mut source = Source::new(input)?;
     let metadata = source.metadata(&budget)?;
     let index = Index::parse(&metadata, source.len(), &budget)?;
-    let grid = plan(&index, &mut source, &budget)?;
+    let grid = plan(&index, &mut source, &budget, strategy)?;
     let layout = Layout::new(&grid, options.max_side)?;
     let color = grid.tiles[0].color.overridden_by(&grid.properties.color);
     let yuv444 = Yuv444::new(&grid, &color)?;
@@ -297,7 +358,7 @@ pub fn decode(
         &budget,
     )?;
     if transform.tone_map().is_some() {
-        return Err(Error::Unsupported("experiment requires SDR color"));
+        return Err(Error::Unsupported("row decoding requires SDR color"));
     }
     let mut accumulator = Accumulator::new(layout, &budget)?;
     let output_len = layout.display_width as usize * layout.display_height as usize * 3;
@@ -315,17 +376,6 @@ pub fn decode(
         if prepared.geometry != tile.geometry {
             return Err(Error::Malformed("changed coded header"));
         }
-        let range = ItemRange {
-            index: &index,
-            source: &mut source,
-            item: tile.item,
-            position: slice.offset,
-            remaining: slice.length,
-        };
-        let mut rbsp = Rbsp {
-            input: BufReader::with_capacity(16384, range),
-            zeroes: 0,
-        };
         let mut conversion = Conversion::default();
         let mut bands = ChromaBands::new(if yuv444.is_some() {
             Some(prepared.output_band()?)
@@ -395,9 +445,25 @@ pub fn decode(
                 }
                 Ok(())
             };
-        let stats = if u64::from(tile.geometry.width) * u64::from(tile.geometry.height)
-            >= 1024 * 1024
-        {
+        let stats = if strategy.reads_whole_item(&prepared) {
+            drop(prepared);
+            drop(slice);
+            let mut payload = zeroed(
+                index.items[tile.item]
+                    .location
+                    .ok_or(Error::Malformed("coded item location"))?
+                    .length,
+            )?;
+            index.read_item(tile.item, &mut source, &mut payload)?;
+            let whole = codec::prepare(tile.config, &payload)?;
+            if whole.geometry != tile.geometry {
+                return Err(Error::Malformed("changed coded header"));
+            }
+            decode_in_sequence(&mut bands, &mut process, |emit| {
+                whole.decode_incremental(emit)
+            })?
+        } else if strategy.pipelines(tile.geometry) {
+            let mut rbsp = rbsp(&index, &mut source, tile.item, &slice);
             let spare = prepared.output_band()?;
             std::thread::scope(|scope| -> Result<_> {
                 let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<(u32, DecodedFrame)>(0);
@@ -418,13 +484,13 @@ pub fn decode(
                     })
                     .map_err(|_| Error::AllocationFailed)?;
                 let decoded = prepared.decode_stream(&mut rbsp, |start, frame| {
-                    let mut spare = free_rx.recv().map_err(|_| {
-                        crate::heic_decoder::HevcError::DecodingError("band worker stopped")
-                    })?;
+                    let mut spare = free_rx
+                        .recv()
+                        .map_err(|_| HevcError::DecodingError("band worker stopped"))?;
                     std::mem::swap(frame, &mut spare);
-                    work_tx.send((start, spare)).map_err(|_| {
-                        crate::heic_decoder::HevcError::DecodingError("band worker stopped")
-                    })
+                    work_tx
+                        .send((start, spare))
+                        .map_err(|_| HevcError::DecodingError("band worker stopped"))
                 });
                 drop(work_tx);
                 worker
@@ -433,22 +499,10 @@ pub fn decode(
                 Ok(decoded?)
             })?
         } else {
-            let mut callback_error = None;
-            let decoded = prepared.decode_stream(&mut rbsp, |start, frame| {
-                if let Err(error) = bands.push(start, frame, &mut process) {
-                    callback_error = Some(error);
-                    return Err(crate::heic_decoder::HevcError::DecodingError(
-                        "row sink failed",
-                    ));
-                }
-                Ok(())
-            });
-            if let Some(error) = callback_error {
-                return Err(error);
-            }
-            let stats = decoded?;
-            bands.finish(&mut process)?;
-            stats
+            let mut rbsp = rbsp(&index, &mut source, tile.item, &slice);
+            decode_in_sequence(&mut bands, &mut process, |emit| {
+                prepared.decode_stream(&mut rbsp, emit)
+            })?
         };
         statistics[0] += u64::from(stats.rows);
         statistics[1] += stats.sao_edge_components as u64;
@@ -471,6 +525,49 @@ pub fn decode(
         },
         statistics,
     ))
+}
+
+fn rbsp<'a, 'b, 'c>(
+    index: &'a Index<'b>,
+    source: &'a mut Source<'c>,
+    item: usize,
+    slice: &Slice,
+) -> Rbsp<BufReader<ItemRange<'a, 'b, 'c>>> {
+    Rbsp {
+        input: BufReader::with_capacity(
+            16384,
+            ItemRange {
+                index,
+                source,
+                item,
+                position: slice.offset,
+                remaining: slice.length,
+            },
+        ),
+        zeroes: 0,
+    }
+}
+
+fn decode_in_sequence(
+    bands: &mut ChromaBands,
+    process: &mut impl FnMut(u32, &DecodedFrame, Option<ChromaHalo<'_>>) -> Result<()>,
+    decode: impl FnOnce(
+        &mut dyn FnMut(u32, &mut DecodedFrame) -> std::result::Result<(), HevcError>,
+    ) -> std::result::Result<Statistics, HevcError>,
+) -> Result<Statistics> {
+    let mut failure = None;
+    let decoded = decode(&mut |start, frame| {
+        bands.push(start, frame, process).map_err(|error| {
+            failure = Some(error);
+            HevcError::DecodingError("row sink failed")
+        })
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let statistics = decoded?;
+    bands.finish(process)?;
+    Ok(statistics)
 }
 
 struct Rows {

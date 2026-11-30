@@ -134,9 +134,23 @@ impl<'a> Prepared<'a> {
         )
     }
 
+    pub(crate) fn uses_wavefront(&self) -> bool {
+        self.pps.entropy_coding_sync_enabled_flag
+    }
+
+    pub(crate) fn row_workspace(&self) -> Result<usize> {
+        if self.pps.tiles_enabled_flag {
+            return Err(HevcError::Unsupported("incremental coding structure"));
+        }
+        let width = self.geometry.coded_width as usize;
+        let size = self.sps.ctb_size() as usize;
+        let ctbs = width.div_ceil(size) * (self.geometry.coded_height as usize).div_ceil(size);
+        Ok(width * size * 40 + ctbs * size_of::<super::sao::SaoInfo>() + 512 * 1024)
+    }
+
     pub(crate) fn decode_incremental(
         self,
-        mut emit: impl FnMut(u32, &DecodedFrame) -> Result<()>,
+        mut emit: impl FnMut(u32, &mut DecodedFrame) -> Result<()>,
     ) -> Result<super::incremental::Statistics> {
         let parsed = SliceHeader::parse_bounded(&self.slice, &self.sps, &self.pps)?;
         let mut header = parsed.header;
