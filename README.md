@@ -14,6 +14,7 @@ Pure Rust HEIF/HEIC/AVIF decoder with first-class `image` crate integration.
   - `DecodedRgbaImage::apply_exif_orientation`
   - `image_integration::apply_exif_orientation_dynamic`
 - Memory-budgeted HEIC decoding with `decode_bounded`: grid and single-image HEVC primaries decode to display-oriented sRGB RGB8 with a capped maximum side, PQ and HLG HDR images are tone mapped to SDR, and inputs that would exceed the budget are refused before pixel decoding.
+- `decode_bounded_tiny` for small-memory devices: the same output as `decode_bounded` for the inputs it supports, decoded one CTU row at a time on the calling thread, so the working memory beyond the output is a few CTU rows plus, for WPP-coded items, one item's payload and its unescaped copy (see API.md).
 - Optional guardrails for bounded production use:
   - max input bytes
   - max decoded pixel count

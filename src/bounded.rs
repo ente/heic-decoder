@@ -3,10 +3,10 @@ mod codec;
 mod color;
 mod container;
 mod grid;
-#[cfg(feature = "incremental-experiment")]
 pub(crate) mod incremental;
 mod memory;
 mod resample;
+pub mod rows;
 #[cfg(test)]
 mod tests;
 

@@ -6,15 +6,16 @@ This document is the practical API reference for integrating `heic_decoder` in a
 
 - Decode HEIF/HEIC/AVIF to RGBA (`u8` or `u16` storage).
 - Decode HEVC-coded HEIC/HEIF straight to RGB8 when alpha is not needed.
-- Decode HEVC-coded HEIC within a memory budget to a size-capped, display-oriented sRGB RGB8 image (`decode_bounded`).
+- Decode HEVC-coded HEIC within a memory budget to a size-capped, display-oriented sRGB RGB8 image (`decode_bounded`), or with the smallest working memory at a lower speed (`decode_bounded_tiny`).
 - Decode from bytes, `Read`, `BufRead`, and file paths.
 - Optional `image` crate integration through hook registration.
 - Keep default decode output aligned with primary item transforms (`clap`/`irot`/`imir`) and expose explicit EXIF orientation helpers.
 
 ## Feature Flags
 
-- `default`: no optional features.
+- `default`: `std`, `parallel-grid` and `avif`.
 - `image-integration`: enables `heic_decoder::image_integration` module and hook APIs.
+- `avif` (default): AVIF decoding through rav1d. Without it, AVIF decodes return `DecodeAvifError::DecoderUnavailable`, the `image` hooks leave files with the `avif` or `avis` major brand to other decoders, and with default features off the crate builds for 32-bit targets without 64-bit atomics, such as `xtensa-esp32s3-espidf`. An AVIF whose major brand is `mif1`, `msf1` or `miaf` still matches the HEIF content signatures, so `with_guessed_format` hands it to this crate and the decode returns `DecoderUnavailable`; opened by its `.avif` extension without content guessing, it reaches another registered AVIF decoder.
 
 `Cargo.toml`:
 
@@ -523,6 +524,52 @@ once, so a large non-grid image needs a larger budget than a grid of the same
 size. Grid tile payloads are limited to 16 MiB; a single image's payload is
 bounded by the budget and the 512 MiB input limit. Admission is conservative,
 and allocator overhead and process RSS are not included.
+
+## Small-memory bounded decoding
+
+`decode_bounded_tiny(BoundedInput, BoundedDecodeOptions)` takes the same
+options as `decode_bounded` and returns the same `BoundedRgbImage`, with
+identical pixels, for devices where memory matters more than speed. It decodes
+one coded item at a time on the calling thread, a CTU row at a time, and
+converts and reduces each row into the output straight away, so no tile or
+image is held at full resolution. Besides the output, its working memory is a
+few CTU rows of coded width, one row and one column of reduction sums, and for
+WPP items a copy of the item's payload, an unescaped copy of its slice and four
+bytes for each emulation prevention byte; other items are read from the input
+as they are decoded. Preflight reads only each item's headers, and admission
+reserves the output and the largest item workspace before any pixels are
+decoded, so inputs that do not fit return `MemoryBudgetExceeded`. It also
+decodes large single images whose full-resolution reconstruction does not fit
+the budget, and it limits grid tile payloads only through the budget rather
+than `decode_bounded`'s 16 MiB per tile. It refuses some inputs that
+`decode_bounded` decodes, with an error rather than different pixels: 10- and
+12-bit items, PQ and HLG colour (which `decode_bounded` tone maps), VPS, SPS or
+PPS carried in the item data instead of its `hvcC`, a PPS with HEVC tiles
+enabled even for a single tile, grid tiles that differ in coded size or
+conformance window, primary images above 256 million pixels, and grids of
+several coded items that need the 4:4:4 chroma conversion. `decoder-tracing`
+disables it.
+
+## Row decoding
+
+`rows::info(config, payload)` and `rows::decode_rows(config, payload, emit)`
+work on one HEVC coded item, such as a single grid tile. `config` is the
+item's `hvcC` property payload and `payload` is its length-prefixed item data.
+The item must be 8-bit 4:2:0 HEVC with one IDR slice; WPP is supported, HEVC
+tiles are not. `info` does not repeat every check of `decode_rows`: it also
+reports 10- and 12-bit items and items whose PPS enables a single HEVC tile,
+which `decode_rows` refuses. `Info` reports the display and coded sizes, the
+conformance window `crop` (left, right, top, bottom) and the colour signalling.
+`decode_rows` calls `emit` with each `Band` from top to bottom. `top` and
+`rows` count coded luma rows; `luma` holds `rows` rows of `luma_stride`
+samples, and `cb` and `cr` hold the matching half-height chroma rows of
+`chroma_stride` samples. Bands are one CTU tall, except possibly the last, and
+borrow decoder buffers for the duration of the call. Errors are
+`BoundedDecodeError`. No cropping, transforms, or colour conversion are
+applied, and no memory budget is enforced: working memory is a copy of the
+payload, four bytes for each emulation prevention byte removed from it, and a
+few CTU rows of coded width. `info` prepares the slice the same way before it
+returns.
 
 ## Experimental incremental bounded decoding
 

@@ -187,7 +187,6 @@ impl Layout {
         self.width == self.output_width && self.height == self.output_height
     }
 
-    #[cfg(feature = "incremental-experiment")]
     pub(super) fn write_row(&self, x: u32, y: u32, pixels: &[u8], output: &mut [u8]) {
         if self.matrix[0] == 1 {
             let start = self.pixel_index(x, y);
@@ -456,7 +455,6 @@ impl Accumulator {
         self.left.fill([0; 3]);
     }
 
-    #[cfg(feature = "incremental-experiment")]
     pub(super) fn merge_row(
         &mut self,
         region: Region,

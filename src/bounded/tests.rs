@@ -907,6 +907,13 @@ fn one_channel_pixi_is_accepted_without_relaxing_bit_depth_checks() {
         ] {
             let result = decode_bounded(BoundedInput::Bytes(&bytes), Default::default());
             assert_eq!(result.is_ok(), expected, "{shape} {channels:?}: {result:?}");
+            let result =
+                crate::decode_bounded_tiny(BoundedInput::Bytes(&bytes), Default::default());
+            assert_eq!(
+                result.is_ok(),
+                expected,
+                "tiny {shape} {channels:?}: {result:?}"
+            );
             #[cfg(feature = "incremental-experiment")]
             {
                 let result = incremental::decode(BoundedInput::Bytes(&bytes), Default::default());
@@ -920,7 +927,7 @@ fn one_channel_pixi_is_accepted_without_relaxing_bit_depth_checks() {
     }
 }
 
-#[cfg(all(feature = "incremental-experiment", not(feature = "decoder-tracing")))]
+#[cfg(not(feature = "decoder-tracing"))]
 #[test]
 fn incremental_converts_single_images_to_full_chroma_like_bounded() {
     let nals = nal_sets();
@@ -948,11 +955,15 @@ fn incremental_converts_single_images_to_full_chroma_like_bounded() {
                 max_side,
                 ..Default::default()
             };
-            let bounded = decode_bounded(BoundedInput::Bytes(&bytes), options).unwrap();
-            let (incremental, _) =
-                incremental::decode(BoundedInput::Bytes(&bytes), options).unwrap();
-            assert_eq!(incremental.original_dimensions, bounded.original_dimensions);
-            assert_eq!(incremental.image.pixels, bounded.image.pixels);
+            assert_tiny_matches_bounded(&bytes, options);
+            #[cfg(feature = "incremental-experiment")]
+            {
+                let bounded = decode_bounded(BoundedInput::Bytes(&bytes), options).unwrap();
+                let (incremental, _) =
+                    incremental::decode(BoundedInput::Bytes(&bytes), options).unwrap();
+                assert_eq!(incremental.original_dimensions, bounded.original_dimensions);
+                assert_eq!(incremental.image.pixels, bounded.image.pixels);
+            }
         }
     }
     let bytes = fixture(
@@ -961,12 +972,26 @@ fn incremental_converts_single_images_to_full_chroma_like_bounded() {
         &[crop.clone(), crop.clone()],
     );
     assert!(matches!(
+        crate::decode_bounded_tiny(BoundedInput::Bytes(&bytes), Default::default()),
+        Err(BoundedDecodeError::Malformed(
+            "duplicate transform property"
+        ))
+    ));
+    #[cfg(feature = "incremental-experiment")]
+    assert!(matches!(
         incremental::decode(BoundedInput::Bytes(&bytes), Default::default()),
         Err(BoundedDecodeError::Malformed(
             "duplicate transform property"
         ))
     ));
     let bytes = fixture(&[config.clone(), config], &nals[3], &[crop]);
+    assert!(matches!(
+        crate::decode_bounded_tiny(BoundedInput::Bytes(&bytes), Default::default()),
+        Err(BoundedDecodeError::Unsupported(
+            "grid 4:4:4 chroma conversion"
+        ))
+    ));
+    #[cfg(feature = "incremental-experiment")]
     assert!(matches!(
         incremental::decode(BoundedInput::Bytes(&bytes), Default::default()),
         Err(BoundedDecodeError::Unsupported(
@@ -1177,6 +1202,7 @@ fn mirrored_asymmetric_pixels_match_normal_decode() {
                     .any(|p| p != &normal.pixels[..3])
             );
             let bounded = decode_bounded(BoundedInput::Bytes(&bytes), Default::default()).unwrap();
+            assert_tiny_matches_bounded(&bytes, Default::default());
             #[cfg(feature = "incremental-experiment")]
             {
                 let (incremental, _) =
@@ -1225,6 +1251,7 @@ fn public_decode_applies_associated_exif_after_identity_rotation() {
             )
             .unwrap();
             let bounded = decode_bounded(BoundedInput::Bytes(&bytes), Default::default()).unwrap();
+            assert_tiny_matches_bounded(&bytes, Default::default());
             #[cfg(feature = "incremental-experiment")]
             {
                 let (incremental, _) =
@@ -1494,6 +1521,7 @@ fn single_image_primaries_decode_like_one_tile_grids() {
                 assert_eq!(actual.image.pixels, expected.image.pixels);
             }
             let bounded = decode_bounded(BoundedInput::Bytes(&single), Default::default()).unwrap();
+            assert_tiny_matches_bounded(&single, Default::default());
             #[cfg(feature = "incremental-experiment")]
             {
                 let (incremental, _) =
@@ -2069,15 +2097,21 @@ fn pixi_must_match_the_coded_bit_depth() {
             Err(BoundedDecodeError::Unsupported(message)) if message == expected
         ));
     }
-    #[cfg(feature = "incremental-experiment")]
     for bytes in [
         include_bytes!("testdata/apple-pq-64x48.heic").as_slice(),
         include_bytes!("testdata/apple-p3-10bit-64x48.heic"),
     ] {
         assert!(matches!(
+            crate::decode_bounded_tiny(BoundedInput::Bytes(bytes), Default::default()),
+            Err(BoundedDecodeError::Unsupported(
+                "row decoding requires 8-bit HEVC"
+            ))
+        ));
+        #[cfg(feature = "incremental-experiment")]
+        assert!(matches!(
             incremental::decode(BoundedInput::Bytes(bytes), Default::default()),
             Err(BoundedDecodeError::Unsupported(
-                "experiment requires 8-bit HEVC"
+                "row decoding requires 8-bit HEVC"
             ))
         ));
     }
@@ -2309,5 +2343,288 @@ fn ordered_tile_decoding_propagates_tile_panics_alongside_tile_errors() {
             )
         }));
         assert!(outcome.is_err(), "tile {panicking}");
+    }
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+fn primary_coded_items(bytes: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let budget = memory::Budget::new(128 * 1024 * 1024);
+    let mut source = container::Source::new(BoundedInput::Bytes(bytes)).unwrap();
+    let metadata = source.metadata(&budget).unwrap();
+    let index = container::Index::parse(&metadata, source.len(), &budget).unwrap();
+    let primary = &index.items[index.primary];
+    let items: Vec<usize> = if &primary.kind == b"grid" {
+        index
+            .references
+            .iter()
+            .find(|reference| &reference.kind == b"dimg" && reference.from == primary.id)
+            .unwrap()
+            .targets()
+            .map(|id| index.item(id).unwrap())
+            .collect()
+    } else {
+        vec![index.primary]
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            let (_, config) = index
+                .properties(item)
+                .find(|(_, property)| &property.kind == b"hvcC")
+                .unwrap();
+            let mut payload = vec![0; index.items[item].location.unwrap().length];
+            index.read_item(item, &mut source, &mut payload).unwrap();
+            (config.data.to_vec(), payload)
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+fn uses_wavefront(config: &[u8]) -> bool {
+    let (nals, _) = codec::configuration(config).unwrap();
+    let pps =
+        crate::heic_decoder::hevc::bitstream::parse_single_nal_bounded(nals.parameters[2].unwrap())
+            .unwrap();
+    crate::heic_decoder::hevc::params::parse_pps_bounded(&pps.payload)
+        .unwrap()
+        .entropy_coding_sync_enabled_flag
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+fn assert_rows_match_whole_decode(config: &[u8], payload: &[u8]) -> u32 {
+    let whole = codec::prepare(config, payload).unwrap().decode().unwrap();
+    let info = rows::info(config, payload).unwrap();
+    assert_eq!(
+        (info.coded_width, info.coded_height),
+        (whole.width, whole.height)
+    );
+    assert_eq!(
+        (info.width, info.height),
+        (whole.cropped_width(), whole.cropped_height())
+    );
+    let mut bands = 0;
+    let mut next = 0;
+    rows::decode_rows(config, payload, |band| {
+        assert_eq!(band.top, next);
+        assert_eq!(band.width, whole.width);
+        for (component, samples, stride) in [
+            (0, band.luma, band.luma_stride),
+            (1, band.cb, band.chroma_stride),
+            (2, band.cr, band.chroma_stride),
+        ] {
+            let (expected, expected_stride) = whole.plane(component);
+            let first = if component == 0 {
+                band.top
+            } else {
+                band.top / 2
+            };
+            let rows = if component == 0 {
+                band.rows
+            } else {
+                band.rows.div_ceil(2)
+            };
+            assert_eq!(stride, expected_stride);
+            assert_eq!(samples.len(), rows as usize * stride);
+            assert!(
+                samples == &expected[first as usize * stride..][..samples.len()],
+                "component {component} differs in rows from {}",
+                band.top
+            );
+        }
+        bands += 1;
+        next += band.rows;
+    })
+    .unwrap();
+    assert_eq!(next, whole.height);
+    bands
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn wavefront_row_bands_match_whole_tile_decodes() {
+    let fixtures: [(&[u8], usize); 4] = [
+        (include_bytes!("testdata/apple-semantic-mattes.heic"), 4),
+        (
+            include_bytes!("../testdata/apple-alpha-grid-1030x520.heic"),
+            6,
+        ),
+        (include_bytes!("../testdata/apple-alpha-192x64.heic"), 1),
+        (include_bytes!("../testdata/apple-alpha-40x30.heic"), 1),
+    ];
+    for (bytes, tiles) in fixtures {
+        let items = primary_coded_items(bytes);
+        assert_eq!(items.len(), tiles);
+        for (config, payload) in items {
+            assert!(uses_wavefront(&config));
+            let info = rows::info(&config, &payload).unwrap();
+            assert_eq!(
+                assert_rows_match_whole_decode(&config, &payload),
+                info.coded_height.div_ceil(32)
+            );
+        }
+    }
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn row_api_decodes_single_substream_slices_and_reports_errors() {
+    let nals = nal_sets();
+    let config = configuration(&nals[1]);
+    let payload = [
+        &(asymmetric_payload().len() as u32).to_be_bytes()[..],
+        &asymmetric_payload(),
+    ]
+    .concat();
+    assert!(!uses_wavefront(&config));
+    assert!(assert_rows_match_whole_decode(&config, &payload) > 0);
+    assert!(matches!(
+        rows::info(&config[..22], &payload),
+        Err(BoundedDecodeError::Malformed(_))
+    ));
+    assert!(rows::decode_rows(&config, &payload[..payload.len() - 8], |_| {}).is_err());
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+fn assert_tiny_matches_bounded(bytes: &[u8], options: BoundedDecodeOptions) {
+    let bounded = decode_bounded(BoundedInput::Bytes(bytes), options).unwrap();
+    let tiny = crate::decode_bounded_tiny(BoundedInput::Bytes(bytes), options).unwrap();
+    assert_eq!(tiny.original_dimensions, bounded.original_dimensions);
+    assert_eq!(
+        (tiny.image.width, tiny.image.height),
+        (bounded.image.width, bounded.image.height)
+    );
+    assert_eq!(tiny.image.pixels, bounded.image.pixels);
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+fn wavefront_grids() -> Vec<Vec<u8>> {
+    let mattes = include_bytes!("testdata/apple-semantic-mattes.heic").to_vec();
+    let mut depth = include_bytes!("../testdata/apple-alpha-grid-1030x520.heic").to_vec();
+    let alpha = b"urn:mpeg:hevc:2015:auxid:1";
+    let offset = depth.windows(alpha.len()).position(|w| w == alpha).unwrap();
+    depth[offset + alpha.len() - 1] = b'2';
+    let mut grids = Vec::new();
+    for original in [mattes, depth] {
+        let rotation = original.windows(4).position(|w| w == b"irot").unwrap() + 4;
+        for turn in 0..4 {
+            let mut bytes = original.clone();
+            bytes[rotation] = turn;
+            grids.push(bytes);
+        }
+    }
+    grids
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn tiny_decode_matches_bounded_decode_on_wavefront_grids() {
+    for bytes in wavefront_grids() {
+        assert!(
+            primary_coded_items(&bytes)
+                .iter()
+                .all(|(config, _)| uses_wavefront(config))
+        );
+        for max_side in [6000, 333, 64, 7] {
+            assert_tiny_matches_bounded(
+                &bytes,
+                BoundedDecodeOptions {
+                    max_side,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn tiny_decode_reads_paths_like_bytes() {
+    use std::io::Write;
+
+    let bytes = &wavefront_grids()[1];
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("heic-tiny-{}-{nonce}.heic", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(bytes).unwrap();
+    drop(file);
+    let options = BoundedDecodeOptions {
+        max_side: 300,
+        ..Default::default()
+    };
+    let actual = crate::decode_bounded_tiny(BoundedInput::Path(&path), options);
+    std::fs::remove_file(&path).unwrap();
+    let expected = decode_bounded(BoundedInput::Bytes(bytes), options).unwrap();
+    assert_eq!(actual.unwrap().image.pixels, expected.image.pixels);
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn tiny_decode_admits_budgets_too_small_for_bounded_decode() {
+    let bytes = &wavefront_grids()[0];
+    let output = 1024 * 1024 * 3;
+    let options = BoundedDecodeOptions {
+        max_side: 1024,
+        max_memory_bytes: output + 2 * 1024 * 1024,
+    };
+    assert!(matches!(
+        decode_bounded(BoundedInput::Bytes(bytes), options),
+        Err(BoundedDecodeError::MemoryBudgetExceeded { .. })
+    ));
+    let tiny = crate::decode_bounded_tiny(BoundedInput::Bytes(bytes), options).unwrap();
+    assert_eq!(tiny.image.pixels.len(), output);
+    assert!(matches!(
+        crate::decode_bounded_tiny(
+            BoundedInput::Bytes(bytes),
+            BoundedDecodeOptions {
+                max_memory_bytes: output,
+                ..options
+            }
+        ),
+        Err(BoundedDecodeError::MemoryBudgetExceeded { .. })
+    ));
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn tiny_decode_refuses_coded_grid_configuration_like_bounded() {
+    let config = configuration(&nal_sets()[1]);
+    let bytes = fixture_with_exif_info(
+        &[config.clone(), config.clone()],
+        &nal_sets()[3],
+        &[box_bytes(b"hvcC", &config)],
+        &[0],
+        &[],
+        None,
+        b"Exif\0",
+    );
+    for result in [
+        decode_bounded(BoundedInput::Bytes(&bytes), Default::default()),
+        crate::decode_bounded_tiny(BoundedInput::Bytes(&bytes), Default::default()),
+    ] {
+        assert!(matches!(
+            result,
+            Err(BoundedDecodeError::Unsupported("coded grid configuration"))
+        ));
+    }
+}
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn row_api_refuses_high_bit_depth_items() {
+    let items = primary_coded_items(include_bytes!("testdata/apple-p3-10bit-64x48.heic"));
+    assert!(!items.is_empty());
+    for (config, payload) in items {
+        assert!(rows::info(&config, &payload).is_ok());
+        assert!(matches!(
+            rows::decode_rows(&config, &payload, |_| {}),
+            Err(BoundedDecodeError::Unsupported("incremental bit depth"))
+        ));
     }
 }

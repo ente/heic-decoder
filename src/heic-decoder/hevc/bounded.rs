@@ -134,16 +134,32 @@ impl<'a> Prepared<'a> {
         )
     }
 
+    pub(crate) fn uses_wavefront(&self) -> bool {
+        self.pps.entropy_coding_sync_enabled_flag
+    }
+
+    pub(crate) fn row_workspace(&self) -> Result<usize> {
+        if self.pps.tiles_enabled_flag {
+            return Err(HevcError::Unsupported("incremental coding structure"));
+        }
+        let width = self.geometry.coded_width as usize;
+        let size = self.sps.ctb_size() as usize;
+        let sao = width.div_ceil(size) * 3 * size_of::<super::sao::SaoInfo>();
+        Ok(width * size * 40 + sao + 64 * 1024)
+    }
+
     pub(crate) fn decode_incremental(
         self,
-        mut emit: impl FnMut(u32, &DecodedFrame) -> Result<()>,
+        mut emit: impl FnMut(u32, &mut DecodedFrame) -> Result<()>,
     ) -> Result<super::incremental::Statistics> {
         let parsed = SliceHeader::parse_bounded(&self.slice, &self.sps, &self.pps)?;
-        super::incremental::decode(
+        let mut header = parsed.header;
+        super::adjust_entry_points(&self.slice, parsed.data_offset, &mut header)?;
+        super::incremental::decode_slice_data(
             &self.sps,
             &self.pps,
-            &parsed.header,
-            &mut std::io::Cursor::new(&self.slice.payload[parsed.data_offset..]),
+            &header,
+            &self.slice.payload[parsed.data_offset..],
             |start, frame| emit(start, frame),
         )
     }
