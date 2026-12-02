@@ -15,6 +15,9 @@ use super::{
     codec, color,
 };
 
+const SLICE_PREFIX_BYTES: usize = 65536;
+const PARSED_HEADER_BYTES: usize = 64 * 1024;
+
 struct Slice {
     offset: usize,
     length: usize,
@@ -53,7 +56,7 @@ fn slice(index: &Index<'_>, source: &mut Source<'_>, item: usize, config: &[u8])
                 if found.is_some() {
                     return Err(Error::Unsupported("multiple slices"));
                 }
-                let mut prefix = zeroed(size.min(65536))?;
+                let mut prefix = zeroed(size.min(SLICE_PREFIX_BYTES))?;
                 index.read_range(item, source, position, &mut prefix)?;
                 found = Some(Slice {
                     offset: position + 2,
@@ -141,20 +144,42 @@ enum Strategy {
 }
 
 impl Strategy {
-    fn header_bytes(self) -> usize {
+    fn header_bytes(self, config: &[u8], item_len: usize) -> Result<usize> {
         match self {
-            Self::Experiment => 2 * 1024 * 1024,
-            Self::Tiny => 512 * 1024,
+            Self::Experiment => Ok(2 * 1024 * 1024),
+            Self::Tiny => {
+                let (nals, _) = codec::configuration(config)?;
+                let prefix = item_len.min(SLICE_PREFIX_BYTES);
+                let parameters: usize = nals
+                    .parameters
+                    .iter()
+                    .flatten()
+                    .map(|nal| unescaped_bytes(nal.len()))
+                    .sum();
+                Ok(parameters + prefix + unescaped_bytes(prefix) + PARSED_HEADER_BYTES)
+            }
         }
     }
 
-    fn workspace(self, prepared: &Prepared<'_>, item_len: usize) -> Result<usize> {
+    fn workspace(
+        self,
+        prepared: &Prepared<'_>,
+        item_len: usize,
+        header_bytes: usize,
+    ) -> Result<usize> {
         Ok(match self {
             Self::Experiment => prepared.incremental_workspace()?,
-            Self::Tiny if prepared.uses_wavefront() => prepared
-                .row_workspace()?
-                .saturating_add(item_len.saturating_mul(4)),
-            Self::Tiny => prepared.row_workspace()?,
+            Self::Tiny => {
+                let payload = if prepared.uses_wavefront() {
+                    item_len.saturating_mul(4)
+                } else {
+                    0
+                };
+                prepared
+                    .row_workspace()?
+                    .saturating_add(header_bytes)
+                    .saturating_add(payload)
+            }
         })
     }
 
@@ -180,6 +205,9 @@ fn plan<'a>(
         .dimensions
         .ok_or(Error::Malformed("primary dimensions"))?;
     let is_grid = index.items[primary].kind == *b"grid";
+    if is_grid && properties.config.is_some() {
+        return Err(Error::Unsupported("coded grid configuration"));
+    }
     let (rows, columns) = if is_grid {
         let len = index.items[primary]
             .location
@@ -251,7 +279,8 @@ fn plan<'a>(
             .location
             .ok_or(Error::Malformed("coded item location"))?
             .length;
-        let _headers = budget.reserve(strategy.header_bytes(), "header parsing")?;
+        let header_bytes = strategy.header_bytes(config, item_len)?;
+        let _headers = budget.reserve(header_bytes, "header parsing")?;
         let slice = slice(index, source, item, config)?;
         let prepared = prepared(config, &slice)?;
         let geometry = prepared.geometry;
@@ -266,7 +295,7 @@ fn plan<'a>(
         {
             return Err(Error::Unsupported("row decoding requires 8-bit HEVC"));
         }
-        let workspace_bytes = strategy.workspace(&prepared, item_len)?;
+        let workspace_bytes = strategy.workspace(&prepared, item_len, header_bytes)?;
         if props.dimensions != Some((geometry.width, geometry.height)) {
             return Err(Error::Malformed("ispe differs from SPS"));
         }
@@ -525,6 +554,10 @@ fn decode_rows(
         },
         statistics,
     ))
+}
+
+fn unescaped_bytes(len: usize) -> usize {
+    len + len.div_ceil(3) * size_of::<u32>()
 }
 
 fn rbsp<'a, 'b, 'c>(

@@ -2590,3 +2590,27 @@ fn tiny_decode_admits_budgets_too_small_for_bounded_decode() {
         Err(BoundedDecodeError::MemoryBudgetExceeded { .. })
     ));
 }
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn tiny_decode_refuses_coded_grid_configuration_like_bounded() {
+    let config = configuration(&nal_sets()[1]);
+    let bytes = fixture_with_exif_info(
+        &[config.clone(), config.clone()],
+        &nal_sets()[3],
+        &[box_bytes(b"hvcC", &config)],
+        &[0],
+        &[],
+        None,
+        b"Exif\0",
+    );
+    for result in [
+        decode_bounded(BoundedInput::Bytes(&bytes), Default::default()),
+        crate::decode_bounded_tiny(BoundedInput::Bytes(&bytes), Default::default()),
+    ] {
+        assert!(matches!(
+            result,
+            Err(BoundedDecodeError::Unsupported("coded grid configuration"))
+        ));
+    }
+}

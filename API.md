@@ -15,7 +15,7 @@ This document is the practical API reference for integrating `heic_decoder` in a
 
 - `default`: `std`, `parallel-grid` and `avif`.
 - `image-integration`: enables `heic_decoder::image_integration` module and hook APIs.
-- `avif` (default): AVIF decoding through rav1d. Without it, AVIF decodes return `DecodeAvifError::DecoderUnavailable`, the `image` hooks leave AVIF to other decoders, and with default features off the crate builds for 32-bit targets without 64-bit atomics, such as `xtensa-esp32s3-espidf`.
+- `avif` (default): AVIF decoding through rav1d. Without it, AVIF decodes return `DecodeAvifError::DecoderUnavailable`, the `image` hooks leave files with the `avif` or `avis` major brand to other decoders, and with default features off the crate builds for 32-bit targets without 64-bit atomics, such as `xtensa-esp32s3-espidf`. An AVIF whose major brand is `mif1`, `msf1` or `miaf` still matches the HEIF content signatures, so `with_guessed_format` hands it to this crate and the decode returns `DecoderUnavailable`; opened by its `.avif` extension without content guessing, it reaches another registered AVIF decoder.
 
 `Cargo.toml`:
 
@@ -538,11 +538,16 @@ WPP items a copy of the item's payload, an unescaped copy of its slice and four
 bytes for each emulation prevention byte; other items are read from the input
 as they are decoded. Preflight reads only each item's headers, and admission
 reserves the output and the largest item workspace before any pixels are
-decoded, so inputs that do not fit return `MemoryBudgetExceeded`. It accepts
-the same inputs as `decode_bounded`, including large single images whose
-full-resolution reconstruction would not fit, except that grids of several
-coded items that need the 4:4:4 chroma conversion return `Unsupported`.
-`decoder-tracing` disables it.
+decoded, so inputs that do not fit return `MemoryBudgetExceeded`. It also
+decodes large single images whose full-resolution reconstruction does not fit
+the budget, and it limits grid tile payloads only through the budget rather
+than `decode_bounded`'s 16 MiB per tile. It refuses some inputs that
+`decode_bounded` decodes, with an error rather than different pixels: VPS, SPS
+or PPS carried in the item data instead of its `hvcC`, a PPS with HEVC tiles
+enabled even for a single tile, grid tiles that differ in coded size or
+conformance window, primary images above 256 million pixels, and grids of
+several coded items that need the 4:4:4 chroma conversion. `decoder-tracing`
+disables it.
 
 ## Row decoding
 
@@ -550,8 +555,10 @@ coded items that need the 4:4:4 chroma conversion return `Unsupported`.
 work on one HEVC coded item, such as a single grid tile. `config` is the
 item's `hvcC` property payload and `payload` is its length-prefixed item data.
 The item must be 8-bit 4:2:0 HEVC with one IDR slice; WPP is supported, HEVC
-tiles are not. `Info` reports the display and coded sizes, the conformance
-window `crop` (left, right, top, bottom) and the colour signalling.
+tiles are not. `info` does not repeat every check of `decode_rows`: it also
+reports an item whose PPS enables a single HEVC tile, which `decode_rows`
+refuses. `Info` reports the display and coded sizes, the conformance window
+`crop` (left, right, top, bottom) and the colour signalling.
 `decode_rows` calls `emit` with each `Band` from top to bottom. `top` and
 `rows` count coded luma rows; `luma` holds `rows` rows of `luma_stride`
 samples, and `cb` and `cr` hold the matching half-height chroma rows of

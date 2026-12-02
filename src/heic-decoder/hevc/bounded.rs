@@ -144,8 +144,8 @@ impl<'a> Prepared<'a> {
         }
         let width = self.geometry.coded_width as usize;
         let size = self.sps.ctb_size() as usize;
-        let ctbs = width.div_ceil(size) * (self.geometry.coded_height as usize).div_ceil(size);
-        Ok(width * size * 40 + ctbs * size_of::<super::sao::SaoInfo>() + 512 * 1024)
+        let sao = width.div_ceil(size) * 3 * size_of::<super::sao::SaoInfo>();
+        Ok(width * size * 40 + sao + 64 * 1024)
     }
 
     pub(crate) fn decode_incremental(

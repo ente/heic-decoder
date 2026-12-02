@@ -1352,6 +1352,9 @@ fn decode_primary_avif_to_image_from_resolved_graph(
             },
         ));
     }
+    if !cfg!(feature = "avif") {
+        return Err(DecodeAvifError::DecoderUnavailable);
+    }
     let (_, payload) = isobmff::extract_avif_item_payload_from_location(
         input,
         source,

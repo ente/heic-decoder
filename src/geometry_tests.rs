@@ -1143,13 +1143,18 @@ fn avif_decoding_is_unavailable_without_the_avif_feature() {
         av1_payload(),
         None,
     );
-    let error =
-        decode_bytes_to_rgba_with_guardrails(&input, DecodeGuardrails::default()).unwrap_err();
-    assert!(matches!(
-        error,
-        DecodeError::AvifDecode(DecodeAvifError::DecoderUnavailable)
-    ));
-    assert_eq!(error.category(), DecodeErrorCategory::UnsupportedFeature);
+    let mut unreadable = input.clone();
+    let extent_length = unreadable.windows(4).position(|w| w == b"iloc").unwrap() + 24;
+    unreadable[extent_length..extent_length + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    for input in [input, unreadable] {
+        let error =
+            decode_bytes_to_rgba_with_guardrails(&input, DecodeGuardrails::default()).unwrap_err();
+        assert!(matches!(
+            error,
+            DecodeError::AvifDecode(DecodeAvifError::DecoderUnavailable)
+        ));
+        assert_eq!(error.category(), DecodeErrorCategory::UnsupportedFeature);
+    }
 }
 
 fn bit_reader_ue(bits: &[bool], position: &mut usize) -> u32 {
