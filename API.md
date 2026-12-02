@@ -542,8 +542,9 @@ decoded, so inputs that do not fit return `MemoryBudgetExceeded`. It also
 decodes large single images whose full-resolution reconstruction does not fit
 the budget, and it limits grid tile payloads only through the budget rather
 than `decode_bounded`'s 16 MiB per tile. It refuses some inputs that
-`decode_bounded` decodes, with an error rather than different pixels: VPS, SPS
-or PPS carried in the item data instead of its `hvcC`, a PPS with HEVC tiles
+`decode_bounded` decodes, with an error rather than different pixels: 10- and
+12-bit items, PQ and HLG colour (which `decode_bounded` tone maps), VPS, SPS or
+PPS carried in the item data instead of its `hvcC`, a PPS with HEVC tiles
 enabled even for a single tile, grid tiles that differ in coded size or
 conformance window, primary images above 256 million pixels, and grids of
 several coded items that need the 4:4:4 chroma conversion. `decoder-tracing`
@@ -556,9 +557,9 @@ work on one HEVC coded item, such as a single grid tile. `config` is the
 item's `hvcC` property payload and `payload` is its length-prefixed item data.
 The item must be 8-bit 4:2:0 HEVC with one IDR slice; WPP is supported, HEVC
 tiles are not. `info` does not repeat every check of `decode_rows`: it also
-reports an item whose PPS enables a single HEVC tile, which `decode_rows`
-refuses. `Info` reports the display and coded sizes, the conformance window
-`crop` (left, right, top, bottom) and the colour signalling.
+reports 10- and 12-bit items and items whose PPS enables a single HEVC tile,
+which `decode_rows` refuses. `Info` reports the display and coded sizes, the
+conformance window `crop` (left, right, top, bottom) and the colour signalling.
 `decode_rows` calls `emit` with each `Band` from top to bottom. `top` and
 `rows` count coded luma rows; `luma` holds `rows` rows of `luma_stride`
 samples, and `cb` and `cr` hold the matching half-height chroma rows of

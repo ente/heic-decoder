@@ -2614,3 +2614,17 @@ fn tiny_decode_refuses_coded_grid_configuration_like_bounded() {
         ));
     }
 }
+
+#[cfg(not(feature = "decoder-tracing"))]
+#[test]
+fn row_api_refuses_high_bit_depth_items() {
+    let items = primary_coded_items(include_bytes!("testdata/apple-p3-10bit-64x48.heic"));
+    assert!(!items.is_empty());
+    for (config, payload) in items {
+        assert!(rows::info(&config, &payload).is_ok());
+        assert!(matches!(
+            rows::decode_rows(&config, &payload, |_| {}),
+            Err(BoundedDecodeError::Unsupported("incremental bit depth"))
+        ));
+    }
+}
