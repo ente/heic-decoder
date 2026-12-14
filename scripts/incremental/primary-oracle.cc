@@ -1,5 +1,6 @@
 #include <libheif/heif.h>
 #include <png.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -53,7 +54,12 @@ int main(int argc, char **argv) {
     check(error);
     auto image = std::unique_ptr<heif_image, decltype(&heif_image_release)>(
         raw_image, heif_image_release);
-    int warnings = heif_image_get_decoding_warnings(image.get(), 0, nullptr, 0);
+    std::vector<heif_error> decoding_warnings(heif_image_get_decoding_warnings(image.get(), 0, nullptr, 0));
+    heif_image_get_decoding_warnings(image.get(), 0, decoding_warnings.data(),
+                                     static_cast<int>(decoding_warnings.size()));
+    auto warnings = std::count_if(decoding_warnings.begin(), decoding_warnings.end(), [](const heif_error &warning) {
+      return warning.subcode != heif_suberror_NCLX_colr_VUI_mismatch;
+    });
     int width = heif_image_get_width(image.get(), heif_channel_interleaved);
     int height = heif_image_get_height(image.get(), heif_channel_interleaved);
     std::string nclx_json = "null";

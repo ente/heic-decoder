@@ -286,10 +286,11 @@ needs the conversion, or a transform of its subsampled planes, is first
 assembled into one canvas, which stays in memory alongside the output, instead
 of being converted tile by tile. An 8-bit AVIF item that needs the conversion
 has its planes widened to 16-bit samples first, which doubles the memory they
-take during the decode. Image edges use clamped interpolation,
-matching libheif after its 2026-10 border fix. The pinned libheif 1.21.2
-validator differs on output rows or columns that keep an edge of the converted
-image.
+take during the decode. Image edges use clamped interpolation, matching
+libheif 1.23.6 and later, which include strukturag/libheif commit 215cbdad.
+Earlier libheif releases read the wrong chroma samples at the edges, so they
+differ on output rows or columns that keep an edge of the converted image. The
+test validator is libheif 1.23.7.
 
 Orientation APIs:
 

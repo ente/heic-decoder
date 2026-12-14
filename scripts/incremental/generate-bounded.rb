@@ -26,6 +26,7 @@ cases = {
   'pass-nclx-display-p3' => { 'TILE_NCLX' => '12/13/6/0' },
   'pass-nclx-bt2020' => { 'TILE_NCLX' => '9/1/9/0' },
   'pass-odd-origin-crop' => { 'CROP' => '130x190' },
+  'pass-full-height-odd-width-crop' => { 'CROP' => '129x256' },
   'pass-odd-origin-crop-rotate-90-mirror' => { 'CROP' => '130x190', 'ROTATION' => '1', 'MIRROR' => '1' },
   'pass-odd-canvas-grid-rotate-90-trimmed' => {
     'GRID' => '1', 'CANVAS' => '255x256', 'ROTATION' => '1', 'CROP' => '254x253', 'TRANSFORM_ORDER' => 'ROTATION,CROP'

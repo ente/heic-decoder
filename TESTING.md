@@ -34,9 +34,9 @@ CI runs this on every pull request (`.github/workflows/tests.yml`): a `lint`
 job (`cargo fmt --check`, clippy, `cargo test`) and a `verify` job that
 performs the full default-corpus correctness pass, including stress- and
 incremental-corpus generation. The workflow pins the Rust toolchain plus the
-libpng, libheif, and ente test-fixtures commits it fetches; bump those pins in
-the workflow to move the CI toolchain, validator, or corpus forward
-deliberately.
+libpng, libheif (v1.23.7), and ente test-fixtures commits it fetches; bump
+those pins in the workflow to move the CI toolchain, validator, or corpus
+forward deliberately.
 
 - pixel-for-pixel PNG comparison against an external `heif-dec` validator
 - pixel-for-pixel comparison of the `image` crate integration hook output
@@ -82,6 +82,19 @@ Or point the script at an existing validator/corpus checkout:
 ```bash
 export HEIC_LIBHEIF_SOURCE_DIR=/path/to/libheif
 ```
+
+Check out the libheif release the workflow's `LIBHEIF_PIN` names:
+
+```bash
+git -C /path/to/libheif checkout v1.23.7
+```
+
+The expected-failure allowlists match that release's error messages. Releases
+before 1.23.6 also differ from the decoders on rows and columns that keep an
+edge of an image libheif converted from 4:2:0 to 4:4:4 (see
+[Incremental bounded decoder](#incremental-bounded-decoder)). After moving an
+existing checkout to another release, rebuild the validator once with
+`LIBHEIF_RECONFIGURE=1`, and rebuild the primary oracle described below.
 
 The ente test-fixtures corpus needs no setup: the harness fetches it
 automatically (a sparse, blobless clone of just the HEIC fixture subtree) into
@@ -201,10 +214,11 @@ Display P3 and BT.2020 nclx cases, and transforms for which libheif converts
 to 4:4:4: odd-origin crops and odd-sized rotations and mirrors, on one tile and
 on 2×2 and 3×2 grids whose seams fall inside the converted area. Rotations and
 mirrors that convert are followed by a crop that trims one pixel from every
-side, because the pinned libheif 1.21.2 interpolates the converted image's
-edge rows and columns differently from the fixed kernel the decoders use. CI
-passes every `pass-*` file, `IMG_0983.HEIC` and `1718_rotate_90_cw.HEIC` with
-`--require-pass`, which fails the run unless that file passes at both sizes.
+side. `pass-full-height-odd-width-crop` keeps the converted image's top and
+bottom rows: its odd left edge makes libheif convert the whole image before
+cropping, and the crop spans the full height. CI passes every `pass-*` file,
+`IMG_0983.HEIC` and `1718_rotate_90_cw.HEIC` with `--require-pass`, which
+fails the run unless that file passes at both sizes.
 
 Every HEIC, HEIF and AVIF file under the given paths is decoded at max side
 6000 and 97 with a 512 MiB budget (`BOUNDED_BUDGET_MIB` overrides it). The
@@ -295,21 +309,24 @@ as successful comparisons. CI also exercises the six currently supported
 files in the libheif/stress corpus. The separate normal suite keeps its exact
 RGB/ICC comparisons and existing expected-failure accounting.
 
-The oracle enables libheif strict decoding and rejects warnings. It decodes
-images coded above 8 bits at their coded depth and rounds each sample to
-8 bits, because libheif's own 8-bit output truncates them. When libheif cannot
-convert an image to RGB at its coded depth, the oracle uses libheif's 8-bit
-output. RGB display
-comparisons normalize embedded ICC to sRGB and apply an independent floating
-point area average. The `rgb8-rounding` profile allows at most one value per
-RGB channel per pixel; alpha remains exact. The `exact` profile allows no
-sample changes. Dimensions and raster lengths are always checked. Average
-error, PSNR, signed bias and local error are diagnostics, never substitutes
-for the per-sample gate. These profiles do not authorize different tone
-mapping, resampling filters, or high-bit-depth rounding. Native reconstruction
-must retain exact sample checks against an independent decoder. ICC
-normalization currently shares moxcms with the implementation; separate qcms
-unit tests cover that boundary.
+The oracle enables libheif strict decoding and rejects warnings, except
+libheif's notice that a `colr` box disagrees with the bitstream's colour
+signalling. The `colr` box takes precedence, and the decoders follow it.
+libheif 1.23.7 also raises that notice, without cause, after converting a
+limited-range image to 4:4:4 for an odd crop. The oracle decodes images coded
+above 8 bits at their coded depth and rounds each sample to 8 bits, because
+libheif's own 8-bit output truncates them. When libheif cannot convert an
+image to RGB at its coded depth, the oracle uses libheif's 8-bit output. RGB
+display comparisons normalize embedded ICC to sRGB and apply an independent
+floating point area average. The `rgb8-rounding` profile allows at most one
+value per RGB channel per pixel; alpha remains exact. The `exact` profile
+allows no sample changes. Dimensions and raster lengths are always checked.
+Average error, PSNR, signed bias and local error are diagnostics, never
+substitutes for the per-sample gate. These profiles do not authorize different
+tone mapping, resampling filters, or high-bit-depth rounding. Native
+reconstruction must retain exact sample checks against an independent decoder.
+ICC normalization currently shares moxcms with the implementation; separate
+qcms unit tests cover that boundary.
 
 For a clean aperture that splits chroma samples, libheif converts the image
 to 4:4:4 with bilinear chroma before cropping. If the coded colour is limited
@@ -323,18 +340,15 @@ three `tile-crop` cases.
 libheif's `irot` and `imir` run the same conversion for some odd-sized 4:2:0
 images and for most 4:2:2 rotations (see [API.md](API.md)). The `orientation`
 cases cover each rule against `heif-dec`. The 4:2:0 cases rotate or mirror an
-odd grid canvas and then apply a `clap` that removes one pixel from every edge,
-because the conversion keeps all four edges of the image and the pinned
-libheif's 4:2:0 border defect (below) would show on them. One case rotates the
-planes before a mirror converts them. The 4:2:2 cases keep their edges, because
-the pinned 4:2:2 kernel has no border defect, and include a 180° turn of an
-odd width that libheif runs on the subsampled planes without converting.
+odd grid canvas and then apply a `clap` that removes one pixel from every edge.
+One case rotates the planes before a mirror converts them. The 4:2:2 cases
+keep their edges and include a 180° turn of an odd width that libheif runs on
+the subsampled planes without converting.
 `odd-height-grid-quarter-turn`, `odd-three-quarter-turn`, and
 `chroma422-odd-vertical-mirror` need no conversion and guard against
 converting too often. An HEVC 4:2:0 primary item reaches an odd size only
-through a `clap`, so its converting rotations keep the cropped edges and differ
-from the pinned validator there. Unit tests cover those; on such probes the
-decoder matched `heif-dec` exactly once the pinned border was modelled.
+through a `clap`, so its converting rotations keep the cropped edges. Unit
+tests cover those; on such probes the decoder matches `heif-dec` exactly.
 
 The `avif` cases run the same rules on AV1 items: `clap`s with an odd origin,
 an odd left edge, or an odd top edge, and 90°, 180° and 270° `irot`s and
@@ -344,15 +358,16 @@ from the AV1 sequence header, and items without `colr` that convert with the
 sequence header's colour. `even-clap` and `odd-width-three-quarter-turn` need
 no conversion.
 
-The pinned libheif has a bilinear chroma-border indexing defect, fixed
-upstream by strukturag/libheif commit 215cbdad. The decoders implement the
-fixed border. Odd-grid regressions retain an interior aperture so they still
-exercise the final chroma neighbor without depending on its erroneous
-outer-border conversion. Every supplied input uses the unmodified live strict
-oracle; there are no stored corrected PNGs or input-specific comparison
-exceptions. This leaves the affected outer-border RGB conversion outside
-independent libheif coverage. Do not raise the global tolerance or silently
-classify discrepancies as oracle defects.
+libheif releases before 1.23.6 read the wrong chroma samples for the border
+rows and columns of their bilinear 4:2:0 to 4:4:4 conversion.
+strukturag/libheif commit 215cbdad fixed this, and the decoders implement the
+fixed border, so `heif-dec` and the primary oracle also check the converted
+image's outer rows and columns. `pass-full-height-odd-width-crop` fails
+against older releases. Odd-grid regressions retain an interior aperture that
+still exercises the final chroma neighbor. Every supplied input uses the live
+strict oracle; there are no stored corrected PNGs or input-specific comparison
+exceptions. Do not raise the global tolerance or silently classify
+discrepancies as oracle defects.
 
 A separate high-frequency odd-crop probe remains outside the passing corpus:
 at side 6000, one green sample is 72 versus the strict oracle's 70, despite
