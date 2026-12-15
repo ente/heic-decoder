@@ -915,15 +915,6 @@ expected_validator_failure_kind() {
       echo "missing-validator-codec"
       return 0
       ;;
-    fuzzing/data/corpus/avif32-mini.heif|\
-    fuzzing/data/corpus/hevc32-mini.heif|\
-    tests/data/lightning_mini.heif|\
-    tests/data/simple_osm_tile_alpha.avif|\
-    tests/data/simple_osm_tile_meta.avif)
-      reason_contains "$validator_reason" "No supported brands found" || return 1
-      echo "unsupported-brand"
-      return 0
-      ;;
     fuzzing/data/corpus/clap-overflow-divide-zero.heic|\
     fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-4616081830051840.heic|\
     fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-5120279175102464.heic|\
@@ -953,7 +944,8 @@ expected_validator_failure_kind() {
     fuzzing/data/corpus/github_20.heic|\
     fuzzing/data/corpus/github_46_2.heic|\
     fuzzing/data/corpus/github_47.heic|\
-    fuzzing/data/corpus/github_49.heic)
+    fuzzing/data/corpus/github_49.heic|\
+    fuzzing/data/corpus/j2kH-sdtp-dump-timeout.heic)
       reason_contains "$validator_reason" "valid box length" || return 1
       echo "invalid-or-truncated-box"
       return 0
@@ -963,7 +955,32 @@ expected_validator_failure_kind() {
       echo "invalid-box-size"
       return 0
       ;;
-    fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-6045213633282048.heic|\
+    fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-5671864958976000.heic|\
+    fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-6045213633282048.heic)
+      reason_contains "$validator_reason" "'iinf' box declares" || return 1
+      echo "truncated-item-info"
+      return 0
+      ;;
+    fuzzing/data/corpus/unci-pixel-interleave-wide-tile-timeout.heic)
+      reason_contains "$validator_reason" "references data outside of file bounds" || return 1
+      echo "extent-outside-file"
+      return 0
+      ;;
+    fuzzing/data/corpus/av1-huge-frame-header-oom.heic)
+      reason_contains "$validator_reason" "OBU size exceeds the remaining data" || return 1
+      echo "truncated-av1-obu"
+      return 0
+      ;;
+    tests/data/pclr_zero_columns.heic)
+      reason_contains "$validator_reason" "Invalid JPEG 2000 codestream" || return 1
+      echo "invalid-jpeg2000-codestream"
+      return 0
+      ;;
+    tests/data/moov_size_zero.heif)
+      reason_contains "$validator_reason" "File doesn't contain any images" || return 1
+      echo "no-images"
+      return 0
+      ;;
     fuzzing/data/corpus/rgb_generic_compressed_brotli.heic|\
     fuzzing/data/corpus/rgb_generic_compressed_defl.heic|\
     fuzzing/data/corpus/rgb_generic_compressed_zlib.heic)
@@ -978,15 +995,6 @@ expected_validator_failure_kind() {
       echo "unsupported-compressed-unit"
       return 0
       ;;
-    fuzzing/data/corpus/uncompressed_comp_Y16U16V16_422.heic|\
-    fuzzing/data/corpus/uncompressed_mix_Y16U16V16_422.heic|\
-    tests/data/uncompressed_comp_Y16U16V16_422.heif|\
-    tests/data/uncompressed_mix_Y16U16V16_422.heif)
-      reason_contains "$validator_reason" "Unsupported color conversion" || return 1
-      echo "unsupported-validator-color-conversion"
-      return 0
-      ;;
-    fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-5671864958976000.heic|\
     fuzzing/data/corpus/clusterfuzz-testcase-minimized-file-fuzzer-5752063708495872.heic)
       reason_contains "$validator_reason" "Decoder plugin generated an error" || return 1
       echo "validator-decoder-error"
@@ -998,7 +1006,11 @@ expected_validator_failure_kind() {
       echo "broken-item-reference"
       return 0
       ;;
-    fuzzing/data/corpus/github_367_1.heic)
+    fuzzing/data/corpus/github_367_1.heic|\
+    tests/data/clap_oversized_ispe_height.avif|\
+    tests/data/clap_oversized_ispe_irot180.avif|\
+    tests/data/clap_oversized_ispe_irot90.avif|\
+    tests/data/clap_oversized_ispe_width.avif)
       reason_contains "$validator_reason" "Security limit exceeded" || return 1
       echo "validator-security-limit"
       return 0
@@ -1043,6 +1055,17 @@ expected_rust_failure_kind() {
       [[ "$rust_category" == "parse" ]] || return 1
       reason_contains "$rust_reason" "item_type vvc1" || return 1
       echo "unsupported-vvc-codec"
+      return 0
+      ;;
+    fuzzing/data/corpus/avif32-mini.heif|\
+    fuzzing/data/corpus/hevc32-mini.heif|\
+    tests/data/lightning_mini.heif|\
+    tests/data/mini_size_zero.avif|\
+    tests/data/simple_osm_tile_alpha.avif|\
+    tests/data/simple_osm_tile_meta.avif)
+      [[ "$rust_category" == "parse" ]] || return 1
+      reason_contains "$rust_reason" "required top-level meta box is missing" || return 1
+      echo "unsupported-mini-format"
       return 0
       ;;
     *) return 1 ;;

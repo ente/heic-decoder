@@ -53,7 +53,7 @@ jobs:
             # Validator source, two thirds of the corpus, and the stderr text
             # the expected-failure allowlists match against all come from this
             # checkout; bump the pin deliberately.
-            LIBHEIF_PIN: 78638f4fe417e49f2b129f42ae691a4954560bbd
+            LIBHEIF_PIN: 12a259a5882dd99d45ec5fc77e296a3b620d1e2e
             # Ubuntu 24.04's libpng 1.6.43 aborts writes for legacy ICC
             # profiles in two pinned HEIC fixtures. Newer libpng reports those
             # profile issues without leaving heif-dec's oracle PNG empty.
